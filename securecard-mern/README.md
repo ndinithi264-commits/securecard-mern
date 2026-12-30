@@ -4,9 +4,9 @@ MongoDB + Express + React + Node. The bank is SIMULATED; no real card is affecte
 
 ## Run
 1. Start MongoDB (local or Atlas URI).
-2. Copy `server/.env.example` to `server/.env`, set `MONGO_URI` and `JWT_SECRET`, and keep `PORT=5001`.
-3. `cd server && npm install && npm run seed && npm run dev`
-4. `cd client && npm install && npm run dev -- --host 0.0.0.0 --port 5174`
+2. Copy `backend/.env.example` to `backend/.env`, set `MONGO_URI` and `JWT_SECRET`, and keep `PORT=5001`.
+3. `cd backend && npm install && npm run seed && npm run dev`
+4. `cd frontend && npm install && npm run dev -- --host 0.0.0.0 --port 5174`
 5. Open http://localhost:5174/
 
 ## Sample logins

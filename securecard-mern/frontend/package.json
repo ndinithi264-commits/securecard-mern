@@ -1,5 +1,5 @@
 {
-  "name": "securecard-admin-client",
+  "name": "securecard-frontend",
   "private": true,
   "type": "module",
   "scripts": { "dev": "vite", "build": "vite build" },

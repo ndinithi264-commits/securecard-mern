@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react';
 import { api, setToken } from './api.js';
 import Customer from './Customer.jsx';
+import Modal from './components/Modal.jsx';
+import CountUp from './components/CountUp.jsx';
+import Skeleton from './components/Skeleton.jsx';
+import { ToastProvider, useToast } from './components/Toast.jsx';
 
 function Login({ onDone }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
   const [err, setErr] = useState(''); const [mfa, setMfa] = useState(false); const [mfaCode, setMfaCode] = useState('');
   const [forgot, setForgot] = useState(false); const [otp, setOtp] = useState(''); const [newPassword, setNewPassword] = useState(''); const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setErr('Enter a valid email address.');
     if (password.length < 8) return setErr('Password must be at least 8 characters.');
+    setLoading(true);
     try {
       const d = await api('/auth/login', { method: 'POST', body: { email, password, ...(mfa ? { mfaCode } : {}) } });
       if (d.mfaRequired) { setMfa(true); setErr(''); return; }
       setToken(d.token); onDone(d.user);
     }
-    catch (x) { setErr(x.message); }
+    catch (x) { setErr(x.message); } finally { setLoading(false); }
   };
   const sendOtp = async () => {
     setErr(''); setMessage('');
@@ -50,7 +56,7 @@ function Login({ onDone }) {
       {!mfa && <input placeholder="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />}
       {mfa && <><input inputMode="numeric" placeholder="MFA code (demo: 123456)" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} /><p className="mute">Enter authenticator code</p></>}
       {err && <p className="err">{err}</p>}
-      <button className="btn">{mfa ? 'Verify and sign in' : 'Sign in'}</button>
+      <button className="btn" disabled={loading}>{loading ? <><span className="spinner" /> Signing in...</> : mfa ? 'Verify and sign in' : 'Sign in'}</button>
       {!mfa && <button type="button" className="btn ghost" onClick={() => { setForgot(true); setErr(''); }}>Forgot password?</button>}
     </form>
   );
@@ -59,29 +65,35 @@ function Login({ onDone }) {
 function Cards() {
   const [cards, setCards] = useState([]); const [q, setQ] = useState('');
   const [busy, setBusy] = useState(''); const [msg, setMsg] = useState('');
-  const load = () => api('/cards?q=' + encodeURIComponent(q)).then(setCards).catch((e) => setMsg(e.message));
+  const [loading, setLoading] = useState(true); const [modal, setModal] = useState(null);
+  const toast = useToast();
+  const load = () => { setLoading(true); return api('/cards?q=' + encodeURIComponent(q)).then(setCards).catch((e) => { setMsg(e.message); toast.error(e.message); }).finally(() => setLoading(false)); };
   useEffect(() => { load(); }, [q]);
-  const toggle = async (c) => {
+  const openToggle = (c) => {
     const frozen = c.status === 'active';
-    const reason = window.prompt(`${frozen ? 'Freeze' : 'Unfreeze'} card •••• ${c.last4}. Reason?`);
-    if (!reason) return;
+    setModal({ c, frozen });
+  };
+  const toggle = async ({ reason }) => {
+    const c = modal.c;
+    const frozen = modal.frozen;
     setBusy(c._id); setMsg('');
-    try { await api(`/cards/${c._id}/freeze`, { method: 'POST', body: { frozen, reason } }); setMsg('Bank confirmed (simulated).'); await load(); }
-    catch (e) { setMsg(e.message); } finally { setBusy(''); }
+    try { await api(`/cards/${c._id}/freeze`, { method: 'POST', body: { frozen, reason } }); setMsg('Bank confirmed (simulated).'); toast.success(`Card •••• ${c.last4} ${frozen ? 'frozen' : 'unfrozen'} successfully.`); setModal(null); await load(); }
+    catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(''); }
   };
   return (
     <div className="panel">
       <input placeholder="Search name, customer ID or last 4 digits" value={q} onChange={(e) => setQ(e.target.value)} />
       {msg && <p className="mute">{msg}</p>}
-      {cards.length === 0 ? <p className="mute">No cards found.</p> : (
+      {loading ? <div className="table-skeleton"><Skeleton /><Skeleton /><Skeleton /></div> : cards.length === 0 ? <div className="empty-state"><span>◇</span><h3>No cards found</h3><p className="mute">Try a different search or clear the filters.</p></div> : (
         <table><thead><tr><th>Customer</th><th>Card</th><th>Type</th><th>Balance</th><th>Status</th><th></th></tr></thead>
           <tbody>{cards.map((c) => (
             <tr key={c._id}><td>{c.customerName}</td><td>•••• {c.last4}</td><td>{c.kind}</td>
               <td>LKR {Number(c.balance || 0).toLocaleString('en', { minimumFractionDigits: 2 })}</td>
               <td><span className={'chip ' + c.status}>{c.status}</span></td>
-              <td><button className="btn small" disabled={busy === c._id || c.status === 'blocked'} onClick={() => toggle(c)}>
-                {busy === c._id ? 'Waiting for bank…' : c.status === 'active' ? 'Freeze' : 'Unfreeze'}</button></td></tr>))}
+              <td><button className="btn small" disabled={busy === c._id || c.status === 'blocked'} onClick={() => openToggle(c)}>
+                {busy === c._id ? <><span className="spinner" /> Processing</> : c.status === 'active' ? 'Freeze' : 'Unfreeze'}</button></td></tr>))}
           </tbody></table>)}
+      {modal && <Modal open title={`${modal.frozen ? 'Freeze' : 'Unfreeze'} card •••• ${modal.c.last4}`} description="Add an audit reason before this action is sent to the simulated bank." confirmLabel={modal.frozen ? 'Freeze card' : 'Unfreeze card'} danger={modal.frozen} busy={busy === modal.c._id} fields={[{ name: 'reason', label: 'Reason', type: 'textarea', required: true }]} onCancel={() => setModal(null)} onConfirm={toggle} />}
     </div>
   );
 }
@@ -105,61 +117,71 @@ function Dashboard({ user }) {
   const [d, setD] = useState(null); const [err, setErr] = useState('');
   useEffect(() => { api('/admin/dashboard').then(setD).catch((e) => setErr(e.message)); }, []);
   if (err) return <div className="panel err">{err}</div>;
-  if (!d) return <div className="panel">Loading dashboard…</div>;
+  if (!d) return <div className="panel"><h2>Operations dashboard</h2><div className="dashboard">{[1,2,3,4,5,6].map((n)=><div className="metric" key={n}><Skeleton /><Skeleton className="skeleton-short" /></div>)}</div></div>;
   return <div className="panel"><h2>Operations dashboard</h2><div className="dashboard">
     {[['Active cards',d.active],['Frozen cards',d.frozen],['Blocked cards',d.blocked],['Open reports',d.openReports],['Pending requests',d.pendingRequests],['Open fraud cases',d.openFraud]].map(([l,v]) =>
-      <div className="metric" key={l}><span className="mute">{l}</span><b>{v}</b></div>)}
+      <div className="metric" key={l}><span className="mute">{l}</span><b><CountUp value={Number(v) || 0} /></b></div>)}
   </div></div>;
 }
 
 function Reports() {
   const [rows, setRows] = useState([]); const [status, setStatus] = useState(''); const [msg, setMsg] = useState('');
+  const [loading, setLoading] = useState(true); const [modal, setModal] = useState(null); const [busy, setBusy] = useState(false);
+  const toast = useToast();
   const load = () => api('/admin/reports' + (status ? '?status=' + status : '')).then(setRows).catch((e) => setMsg(e.message));
-  useEffect(() => { load(); }, [status]);
-  const decide = async (r, next) => {
-    const reason = window.prompt(`Reason for ${next} this report:`);
-    if (!reason) return;
-    try { await api('/admin/reports/' + r._id, { method: 'PATCH', body: { status: next, reason } }); setMsg('Report updated and logged.'); load(); } catch (e) { setMsg(e.message); }
+  useEffect(() => { setLoading(true); load().finally(() => setLoading(false)); }, [status]);
+  const decide = async ({ reason }) => {
+    setBusy(true);
+    try { await api('/admin/reports/' + modal.r._id, { method: 'PATCH', body: { status: modal.next, reason } }); setMsg('Report updated and logged.'); toast.success(`Report ${modal.next}.`); setModal(null); load(); } catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(false); }
   };
-  return <div className="panel"><div className="row"><h2>Card reports</h2><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="replacement_processing">Replacement processing</option><option value="completed">Completed</option></select></div>
-    {msg && <p className="mute">{msg}</p>}<table><thead><tr><th>Customer</th><th>Card</th><th>Type</th><th>Status</th><th>Action</th></tr></thead><tbody>
-      {rows.map((r) => <tr key={r._id}><td>{r.customerId}</td><td>{r.cardId}</td><td>{r.type}{r.replacementRequested ? ' · replacement' : ''}</td><td>{r.status}</td><td>
-        {r.status === 'pending' && <><button className="btn small" onClick={() => decide(r,'approved')}>Approve</button>{' '}<button className="btn small danger" onClick={() => decide(r,'rejected')}>Reject</button></>}
-      </td></tr>)}</tbody></table></div>;
+  return (
+    <div className="panel">
+      <div className="row"><h2>Card reports</h2><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="replacement_processing">Replacement processing</option><option value="completed">Completed</option></select></div>
+      {msg && <p className="mute">{msg}</p>}
+      {loading ? <div className="table-skeleton"><Skeleton /><Skeleton /><Skeleton /></div> : rows.length === 0 ? <div className="empty-state"><span>✓</span><h3>No reports</h3><p className="mute">There are no reports matching this status.</p></div> :
+        <table><thead><tr><th>Customer</th><th>Card</th><th>Type</th><th>Status</th><th>Action</th></tr></thead><tbody>
+          {rows.map((r) => <tr key={r._id}><td>{r.customerId}</td><td>{r.cardId}</td><td>{r.type}{r.replacementRequested ? ' · replacement' : ''}</td><td>{r.status}</td><td>
+            {r.status === 'pending' && <><button className="btn small" onClick={() => setModal({ r, next: 'approved' })}>Approve</button>{' '}<button className="btn small danger" onClick={() => setModal({ r, next: 'rejected' })}>Reject</button></>}
+          </td></tr>)}</tbody></table>}
+      {modal && <Modal open title={`${modal.next === 'approved' ? 'Approve' : 'Reject'} report`} description="This action will be recorded in the audit log." confirmLabel={modal.next === 'approved' ? 'Approve' : 'Reject'} danger={modal.next === 'rejected'} busy={busy} fields={[{ name: 'reason', label: 'Reason', type: 'textarea', required: true }]} onCancel={() => setModal(null)} onConfirm={decide} />}
+    </div>
+  );
 }
 
 function Fraud() {
   const [rows, setRows] = useState([]); const [msg, setMsg] = useState('');
+  const [modal, setModal] = useState(null); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
+  const toast = useToast();
   const load = () => api('/admin/fraud').then(setRows).catch((e) => setMsg(e.message));
-  useEffect(() => { load(); }, []);
-  const update = async (c, status, escalate = false) => {
-    const reason = window.prompt(escalate ? 'Reason for escalation:' : `Add a note for ${status}:`);
-    if (!reason) return;
-    try { await api('/admin/fraud/' + c._id, { method: 'PATCH', body: { status, reason, escalate } }); setMsg('Fraud case updated.'); load(); } catch (e) { setMsg(e.message); }
+  useEffect(() => { load().finally(() => setLoading(false)); }, []);
+  const update = async ({ reason }) => {
+    setBusy(true);
+    try { await api('/admin/fraud/' + modal.c._id, { method: 'PATCH', body: { status: modal.status, reason, escalate: modal.escalate } }); setMsg('Fraud case updated.'); toast.success('Fraud case updated.'); setModal(null); load(); } catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(false); }
   };
   return <div className="panel"><h2>Fraud cases</h2>{msg && <p className="mute">{msg}</p>}
-    {rows.length === 0 ? <p className="mute">No fraud cases.</p> : <table><thead><tr><th>Customer</th><th>Merchant</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+    {loading ? <div className="table-skeleton"><Skeleton /><Skeleton /><Skeleton /></div> : rows.length === 0 ? <div className="empty-state"><span>✓</span><h3>No fraud cases</h3><p className="mute">Your queue is clear.</p></div> : <table><thead><tr><th>Customer</th><th>Merchant</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       {rows.map((c) => <tr key={c._id}><td>{c.customerId}</td><td>{c.merchant}</td><td>LKR {Number(c.amount || 0).toLocaleString()}</td><td>{c.status}</td><td>
-        <button className="btn small ghost" onClick={() => update(c,'under_review')}>Review</button>{' '}
-        <button className="btn small" onClick={() => update(c,'confirmed_fraud')}>Confirm fraud</button>{' '}
-        <button className="btn small ghost" onClick={() => update(c,'resolved')}>Resolve</button>{' '}
-        <button className="btn small danger" onClick={() => update(c,c.status,true)}>Escalate</button>
+        <button className="btn small ghost" onClick={() => setModal({ c, status: 'under_review', escalate: false })}>Review</button>{' '}
+        <button className="btn small" onClick={() => setModal({ c, status: 'confirmed_fraud', escalate: false })}>Confirm fraud</button>{' '}
+        <button className="btn small ghost" onClick={() => setModal({ c, status: 'resolved', escalate: false })}>Resolve</button>{' '}
+        <button className="btn small danger" onClick={() => setModal({ c, status: c.status, escalate: true })}>Escalate</button>
       </td></tr>)}</tbody></table>}
+    {modal && <Modal open title={modal.escalate ? 'Escalate fraud case' : 'Update fraud case'} description="Add a note for the audit trail." confirmLabel="Save update" danger={modal.escalate} busy={busy} fields={[{ name: 'reason', label: 'Reason or note', type: 'textarea', required: true }]} onCancel={() => setModal(null)} onConfirm={update} />}
   </div>;
 }
 
 function Customers() {
   const [rows, setRows] = useState([]); const [q, setQ] = useState(''); const [selected, setSelected] = useState(null); const [sessions, setSessions] = useState([]); const [msg, setMsg] = useState('');
+  const [modal, setModal] = useState(null); const [busy, setBusy] = useState(false); const toast = useToast();
   const load = () => api('/admin/customers?q=' + encodeURIComponent(q)).then(setRows).catch((e) => setMsg(e.message));
   useEffect(() => { load(); }, [q]);
   const openCustomer = async (customer) => {
     setSelected(customer);
     try { setSessions(await api('/admin/customers/' + customer.customerId + '/sessions')); } catch (e) { setMsg(e.message); }
   };
-  const endSession = async (session) => {
-    const reason = window.prompt('Reason for ending this session:');
-    if (!reason) return;
-    try { await api('/admin/sessions/' + session._id + '/end', { method: 'POST', body: { reason } }); setSessions(sessions.map((s) => s._id === session._id ? { ...s, active: false, endedAt: new Date() } : s)); } catch (e) { setMsg(e.message); }
+  const endSession = async (session, reason) => {
+    setBusy(true);
+    try { await api('/admin/sessions/' + session._id + '/end', { method: 'POST', body: { reason } }); setSessions(sessions.map((s) => s._id === session._id ? { ...s, active: false, endedAt: new Date() } : s)); toast.success('Session ended.'); setModal(null); } catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(false); }
   };
   return <div>
     <div className="panel"><h2>Customers</h2><input placeholder="Search name, email or customer ID" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -170,8 +192,9 @@ function Customers() {
     </div>
     {selected && <div className="panel" style={{ marginTop: 12 }}><h3>{selected.name} · {selected.customerId}</h3>
       {selected.cards.map((card) => <p key={card._id}>•••• {card.last4} · {card.kind} · {card.status} · Limit LKR {Number(card.dailyLimit || 0).toLocaleString()}</p>)}
-      <h3>Login activity and sessions</h3>{sessions.length === 0 ? <p className="mute">No recorded sessions.</p> : sessions.map((session) => <div className="row" key={session._id}><span><b>{session.active ? 'Active' : 'Ended'}</b><br/><small className="mute">{session.device}</small></span>{session.active && <button className="btn small danger" onClick={() => endSession(session)}>End session</button>}</div>)}
+      <h3>Login activity and sessions</h3>      {sessions.length === 0 ? <p className="mute">No recorded sessions.</p> : sessions.map((session) => <div className="row" key={session._id}><span><b>{session.active ? 'Active' : 'Ended'}</b><br/><small className="mute">{session.device}</small></span>{session.active && <button className="btn small danger" onClick={() => setModal({ session })}>End session</button>}</div>)}
     </div>}
+    {modal && <Modal open title="End customer session" description="The user will be signed out of this active device." confirmLabel="End session" danger busy={busy} fields={[{ name: 'reason', label: 'Reason', type: 'textarea', required: true }]} onCancel={() => setModal(null)} onConfirm={(values) => endSession(modal.session, values.reason)} />}
   </div>;
 }
 
@@ -195,22 +218,28 @@ function Communications() {
 function Accounts() {
   const [rows, setRows] = useState([]); const [msg, setMsg] = useState('');
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'support' });
+  const [modal, setModal] = useState(null); const [busy, setBusy] = useState(false); const toast = useToast();
   const load = () => api('/admin/accounts').then(setRows).catch((e) => setMsg(e.message));
   useEffect(() => { load(); }, []);
   const create = async (e) => { e.preventDefault(); try { await api('/admin/accounts', { method: 'POST', body: form }); setMsg('Admin account created.'); setForm({ name: '', email: '', password: '', role: 'support' }); load(); } catch (e) { setMsg(e.message); } };
-  const edit = async (a, patch) => { const reason = window.prompt('Reason for this account change:'); if (!reason) return; try { await api('/admin/accounts/' + a._id, { method: 'PATCH', body: { ...patch, reason } }); load(); } catch (e) { setMsg(e.message); } };
+  const edit = async ({ reason }) => { setBusy(true); try { await api('/admin/accounts/' + modal.a._id, { method: 'PATCH', body: { ...modal.patch, reason } }); toast.success('Admin account updated.'); setModal(null); load(); } catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(false); } };
   return <div><form className="panel" onSubmit={create}><h2>Admin accounts</h2>
     <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><input placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /><input type="password" placeholder="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
     <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="super_admin">Super Admin</option><option value="card_ops">Card Operations Officer</option><option value="fraud_analyst">Fraud Analyst</option><option value="support">Support Agent</option></select><button className="btn">Create account</button></form>
-    {msg && <p className="mute">{msg}</p>}<div className="panel" style={{marginTop:12}}><table><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((a)=><tr key={a._id}><td>{a.name}<br/><small className="mute">{a.email}</small></td><td>{a.role}</td><td>{a.active?'Active':'Inactive'}</td><td><button className="btn small ghost" onClick={()=>edit(a,{role: a.role==='support'?'card_ops':'support'})}>Toggle role</button>{' '}<button className="btn small" onClick={()=>edit(a,{active:!a.active})}>{a.active?'Deactivate':'Activate'}</button></td></tr>)}</tbody></table></div></div>;
+    {msg && <p className="mute">{msg}</p>}<div className="panel" style={{marginTop:12}}><table><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((a)=><tr key={a._id}><td>{a.name}<br/><small className="mute">{a.email}</small></td><td>{a.role}</td><td>{a.active?'Active':'Inactive'}</td><td><button className="btn small ghost" onClick={()=>setModal({a,patch:{role:a.role==='support'?'card_ops':'support'}})}>Toggle role</button>{' '}<button className="btn small" onClick={()=>setModal({a,patch:{active:!a.active}})}>{a.active?'Deactivate':'Activate'}</button></td></tr>)}</tbody></table></div>
+    {modal && <Modal open title="Change admin account" description="Describe why this account change is required." confirmLabel="Apply change" busy={busy} fields={[{ name:'reason', label:'Reason', type:'textarea', required:true }]} onCancel={()=>setModal(null)} onConfirm={edit} />}
+  </div>;
 }
 
 function ContentManager() {
   const [rows,setRows]=useState([]);const [msg,setMsg]=useState('');
+  const [modal,setModal]=useState(null); const [busy,setBusy]=useState(false); const toast=useToast();
   const load=()=>api('/admin/content').then(setRows).catch((e)=>setMsg(e.message));
   useEffect(()=>{load()},[]);
-  const edit=async(r)=>{const title=window.prompt('Content title',r.title);if(title==null)return;const body=window.prompt('Content body',r.body);if(body==null)return;const reason=window.prompt('Reason for content change:');if(!reason)return;try{await api('/admin/content/'+r.key,{method:'PUT',body:{title,body,reason}});setMsg('Content updated.');load()}catch(e){setMsg(e.message)}};
-  return <div className="panel"><h2>Content management</h2>{msg&&<p className="mute">{msg}</p>}<table><thead><tr><th>Key</th><th>Title</th><th>Action</th></tr></thead><tbody>{rows.map(r=><tr key={r.key}><td>{r.key}</td><td>{r.title}</td><td><button className="btn small ghost" onClick={()=>edit(r)}>Edit</button></td></tr>)}</tbody></table></div>;
+  const edit=async(values)=>{setBusy(true);try{await api('/admin/content/'+modal.r.key,{method:'PUT',body:{title:values.title,body:values.body,reason:values.reason}});setMsg('Content updated.');toast.success('Content updated.');setModal(null);load()}catch(e){setMsg(e.message);toast.error(e.message)}finally{setBusy(false)}};
+  return <div className="panel"><h2>Content management</h2>{msg&&<p className="mute">{msg}</p>}<table><thead><tr><th>Key</th><th>Title</th><th>Action</th></tr></thead><tbody>{rows.map(r=><tr key={r.key}><td>{r.key}</td><td>{r.title}</td><td><button className="btn small ghost" onClick={()=>setModal({r})}>Edit</button></td></tr>)}</tbody></table>
+    {modal&&<Modal open title="Edit content" confirmLabel="Save content" busy={busy} fields={[{name:'title',label:'Content title',required:true,defaultValue:modal.r.title},{name:'body',label:'Content body',type:'textarea',required:true,defaultValue:modal.r.body},{name:'reason',label:'Reason for change',type:'textarea',required:true}]} onCancel={()=>setModal(null)} onConfirm={edit}/>}
+  </div>;
 }
 
 function Register({ done }) {
@@ -302,9 +331,11 @@ function Landing({ onLogin, onRegister }) {
   );
 }
 
-export default function App() {
+function SecureCardApp() {
   const [user, setUser] = useState(null); const [tab, setTab] = useState('dashboard');
   const [reg, setReg] = useState(false); const [landing, setLanding] = useState(true);
+  const [logoutModal, setLogoutModal] = useState(false);
+  const toast = useToast();
   const out = () => { api('/auth/logout', { method: 'POST' }).catch(() => {}); setToken(''); setUser(null); };
   if (!user) {
     if (landing) return <Landing onLogin={() => setLanding(false)} onRegister={() => { setLanding(false); setReg(true); }} />;
@@ -326,8 +357,8 @@ export default function App() {
   const current = allowed.includes(tab) ? tab : allowed[0];
   return (
     <div className="shell">
-      <header><b>ABC Bank Admin</b><span className="mute">{user.name} · {user.role}</span>
-        <button className="btn small ghost" onClick={() => window.confirm('Log out of ABC Bank?') && out()}>Log out</button></header>
+      <header><b>ABC Bank Admin</b><span className="prototype-banner">PROTOTYPE · simulated bank</span><span className="mute">{user.name} · {user.role}</span>
+        <button className="btn small ghost" onClick={() => setLogoutModal(true)}>Log out</button></header>
       <nav>{allowed.map((t) => <button key={t} className={current === t ? 'on' : ''} onClick={() => setTab(t)}>{{dashboard:'Dashboard',cards:'Cards',customers:'Customers',communications:'Notifications',reports:'Reports',fraud:'Fraud',accounts:'Admin accounts',audit:'Audit log',content:'Content'}[t]}</button>)}
         {['super_admin','fraud_analyst','card_ops'].includes(user.role) && <button className="btn small ghost" onClick={async () => {
           const type = current === 'fraud' ? 'fraud' : current === 'audit' ? 'activity' : 'card';
@@ -338,7 +369,14 @@ export default function App() {
           a.href = url; a.download = type + '-report.csv'; a.click(); URL.revokeObjectURL(url);
         }}>Export CSV</button>}
       </nav>
-      {current === 'dashboard' ? <Dashboard user={user}/> : current === 'cards' ? <Cards /> : current === 'customers' ? <Customers /> : current === 'communications' ? <Communications /> : current === 'reports' ? <Reports /> : current === 'fraud' ? <Fraud /> : current === 'accounts' ? <Accounts /> : current === 'content' ? <ContentManager /> : <Audit />}
+      <div key={current} className="tab-panel">
+        {current === 'dashboard' ? <Dashboard user={user}/> : current === 'cards' ? <Cards /> : current === 'customers' ? <Customers /> : current === 'communications' ? <Communications /> : current === 'reports' ? <Reports /> : current === 'fraud' ? <Fraud /> : current === 'accounts' ? <Accounts /> : current === 'content' ? <ContentManager /> : <Audit />}
+      </div>
+      {logoutModal && <Modal open title="Log out of ABC Bank?" description="You will need to sign in again to access your account." confirmLabel="Log out" onCancel={() => setLogoutModal(false)} onConfirm={() => { setLogoutModal(false); toast.success('Signed out securely.'); out(); }} />}
     </div>
   );
+}
+
+export default function App() {
+  return <ToastProvider><SecureCardApp /></ToastProvider>;
 }

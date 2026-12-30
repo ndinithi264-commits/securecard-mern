@@ -1,21 +1,28 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
+import Modal from './components/Modal.jsx';
+import CountUp from './components/CountUp.jsx';
+import Skeleton from './components/Skeleton.jsx';
+import { useToast } from './components/Toast.jsx';
 
 const money = (n) => 'LKR ' + Number(n).toLocaleString('en', { minimumFractionDigits: 2 });
 
 function Home({ user }) {
   const [sum, setSum] = useState([]); const [cards, setCards] = useState([]); const [tx, setTx] = useState([]);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    api('/me/summary').then(setSum).catch(() => setSum([]));
-    api('/me/cards').then(setCards).catch(() => setCards([]));
-    api('/me/transactions').then(setTx).catch(() => setTx([]));
+    Promise.all([
+      api('/me/summary').then(setSum).catch(() => setSum([])),
+      api('/me/cards').then(setCards).catch(() => setCards([])),
+      api('/me/transactions').then(setTx).catch(() => setTx([])),
+    ]).finally(() => setLoading(false));
   }, []);
   const max = Math.max(1, ...sum.map((s) => s.total));
   const totalBalance = cards.reduce((total, card) => total + Number(card.balance || 0), 0);
   return (<div className="panel">
     <h2>Good day, {user.name}</h2>
     <p className="mute">{cards.length} linked cards · {cards.filter((c) => c.status === 'frozen').length} frozen · Security: Good</p>
-    <div className="panel balance-summary"><span className="mute">Total card balance</span><h2>{money(totalBalance)}</h2></div>
+    {loading ? <div className="panel balance-summary"><Skeleton /><Skeleton className="skeleton-short" /></div> : <div className="panel balance-summary"><span className="mute">Total card balance</span><h2><CountUp value={totalBalance} formatter={(n) => money(n)} /></h2></div>}
     <h3>Monthly spending summary</h3>
     {sum.length === 0 ? <p className="mute">No spending yet.</p> : sum.map((s) => (
       <div key={s._id}><div className="row"><span>{s._id}</span><span>{money(s.total)}</span></div>
@@ -30,59 +37,60 @@ function Home({ user }) {
 
 function CardsTab() {
   const [cards, setCards] = useState([]); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState('');
-  const [shown, setShown] = useState({});
+  const [shown, setShown] = useState({}); const [modal, setModal] = useState(null); const [loading, setLoading] = useState(true);
+  const toast = useToast();
   const load = () => api('/me/cards').then(setCards).catch((e) => setMsg(e.message));
-  useEffect(() => { load(); }, []);
-  const secureAction = async (c, path, body, confirmText) => {
-    if (!window.confirm(confirmText)) return;
-    const password = window.prompt('Re-enter your password to continue');
-    if (!password) return;
+  useEffect(() => { load().finally(() => setLoading(false)); }, []);
+  const secureAction = async (values) => {
+    const { c, path, body } = modal;
     setBusy(c._id); setMsg('');
-    try { await api(`/me/cards/${c._id}/${path}`, { method: 'POST', body: { ...body, password } }); setMsg('Bank confirmed (simulated).'); await load(); }
-    catch (e) { setMsg(e.message + ' Card status unchanged.'); } finally { setBusy(''); }
+    try { await api(`/me/cards/${c._id}/${path}`, { method: 'POST', body: { ...body, password: values.password } }); setMsg('Bank confirmed (simulated).'); toast.success('Card action confirmed by the simulated bank.'); setModal(null); await load(); }
+    catch (e) { setMsg(e.message + ' Card status unchanged.'); toast.error(e.message); } finally { setBusy(''); }
   };
-  const updateSettings = async (c, body) => {
-    const password = window.prompt('Re-enter your password to change card settings');
-    if (!password) return;
+  const updateSettings = async (values) => {
+    const { c, body } = modal;
     setBusy(c._id); setMsg('');
-    try { await api(`/me/cards/${c._id}/settings`, { method: 'PATCH', body: { ...body, password } }); setMsg('Card settings updated and confirmed.'); await load(); }
-    catch (e) { setMsg(e.message); } finally { setBusy(''); }
+    try { await api(`/me/cards/${c._id}/settings`, { method: 'PATCH', body: { ...body, password: values.password } }); setMsg('Card settings updated and confirmed.'); toast.success('Card settings updated.'); setModal(null); await load(); }
+    catch (e) { setMsg(e.message); toast.error(e.message); } finally { setBusy(''); }
   };
   return (<div>{msg && <p className={msg.includes('unchanged') ? 'err' : 'mute'}>{msg}</p>}
-    {cards.map((c) => (<div className="panel glass" key={c._id} style={{ marginBottom: 12 }}>
+    {loading && <><div className="panel"><Skeleton /><Skeleton /><Skeleton className="skeleton-short" /></div><div className="panel"><Skeleton /><Skeleton /></div></>}
+    {!loading && cards.map((c) => (<div className="panel glass" key={c._id} style={{ marginBottom: 12 }}>
       <div className="row"><span>{c.kind.toUpperCase()} CARD</span><span className={'chip ' + c.status}>{c.status === 'blocked' ? 'PERMANENTLY BLOCKED' : c.status}</span></div>
       <p className="num">•••• •••• •••• {c.last4}</p>
       <div className="row"><span className="mute">Available balance</span><b>{money(c.balance)}</b></div>
       <p className="mute">{shown[c._id] ? `${c.customerName} · Exp ${c.expiry} · ${c.kind.toUpperCase()} · Masked only` : 'Details hidden · Only masked card data is stored'}</p>
       <button className="btn small ghost" onClick={() => setShown({ ...shown, [c._id]: !shown[c._id] })}>{shown[c._id] ? 'Hide details' : 'Show details'}</button>{' '}
       <button className="btn" disabled={busy === c._id || c.status === 'blocked'}
-        onClick={() => secureAction(c, 'freeze', { frozen: c.status === 'active' }, c.status === 'active' ? 'Temporarily freeze this card?' : 'Unfreeze this temporarily frozen card?')}>
-        {busy === c._id ? 'Waiting for bank…' : c.status === 'active' ? 'Freeze card' : c.status === 'frozen' ? 'Unfreeze card' : 'Permanent block'}
+        onClick={() => setModal({ c, path: 'freeze', body: { frozen: c.status === 'active' }, title: c.status === 'active' ? 'Freeze this card?' : 'Unfreeze this card?', action: 'freeze' })}>
+        {busy === c._id ? <><span className="spinner" /> Processing</> : c.status === 'active' ? 'Freeze card' : c.status === 'frozen' ? 'Unfreeze card' : 'Permanent block'}
       </button>
       <div className="card-settings">
-        <label>Daily limit (LKR)<input type="number" min="0" max="1000000" defaultValue={c.dailyLimit} onBlur={(e) => updateSettings(c, { dailyLimit: Number(e.target.value) })} /></label>
+        <label>Daily limit (LKR)<input type="number" min="0" max="1000000" defaultValue={c.dailyLimit} onBlur={(e) => setModal({ c, body: { dailyLimit: Number(e.target.value) }, title: 'Change daily limit?', action: 'settings' })} /></label>
         {['online', 'international', 'atm'].map((k) => <label className="row" key={k}><span>{k === 'atm' ? 'ATM transactions' : k[0].toUpperCase() + k.slice(1) + ' transactions'}</span>
-          <input type="checkbox" checked={!!c.controls?.[k]} onChange={(e) => updateSettings(c, { [k]: e.target.checked })} disabled={c.status === 'blocked'} /></label>)}
+          <input type="checkbox" checked={!!c.controls?.[k]} onChange={(e) => setModal({ c, body: { [k]: e.target.checked }, title: `Change ${k} transactions?`, action: 'settings' })} disabled={c.status === 'blocked'} /></label>)}
       </div>
       <hr className="line" />
       <h3>Emergency protection</h3>
       <p className="mute">A temporary freeze can be reversed. A lost, stolen or permanent block stops the card permanently.</p>
       <button className="btn small danger" disabled={c.status === 'blocked' || busy === c._id}
-        onClick={() => secureAction(c, 'report', { type: 'lost', replacement: false }, 'Permanently report this card lost?')}>Report lost</button>{' '}
+        onClick={() => setModal({ c, path: 'report', body: { type: 'lost', replacement: false }, title: 'Permanently report this card lost?', action: 'freeze' })}>Report lost</button>{' '}
       <button className="btn small danger" disabled={c.status === 'blocked' || busy === c._id}
-        onClick={() => secureAction(c, 'report', { type: 'stolen', replacement: false }, 'Permanently report this card stolen?')}>Report stolen</button>{' '}
+        onClick={() => setModal({ c, path: 'report', body: { type: 'stolen', replacement: false }, title: 'Permanently report this card stolen?', action: 'freeze' })}>Report stolen</button>{' '}
       <button className="btn small danger" disabled={c.status === 'blocked' || busy === c._id}
-        onClick={() => secureAction(c, 'report', { type: 'block', replacement: true }, 'Permanently block and request a replacement card?')}>Block & replace</button>
+        onClick={() => setModal({ c, path: 'report', body: { type: 'block', replacement: true }, title: 'Permanently block and replace this card?', action: 'freeze' })}>Block & replace</button>
     </div>))}
     <div className="panel"><h3>Emergency bank contact</h3><p className="mute">Sample hotline: <b>+94 11 555 0100</b> · Available 24/7 (simulated)</p></div>
+    {modal && <Modal open title={modal.title} description="For security, re-enter your password to continue." confirmLabel={modal.action === 'settings' ? 'Apply change' : 'Confirm'} danger={modal.action === 'freeze'} busy={busy === modal.c._id} fields={[{ name: 'password', label: 'Password', type: 'password', required: true }]} onCancel={() => setModal(null)} onConfirm={modal.action === 'settings' ? updateSettings : secureAction} />}
   </div>);
 }
 
 function Activity() {
   const [tx, setTx] = useState([]); const [q, setQ] = useState(''); const [category, setCategory] = useState('All'); const [status, setStatus] = useState('All');
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [detail, setDetail] = useState(null); const [msg, setMsg] = useState('');
+  const [loading, setLoading] = useState(true); const toast = useToast();
   const load = () => api('/me/transactions?q=' + encodeURIComponent(q) + '&category=' + encodeURIComponent(category) + '&status=' + encodeURIComponent(status) + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to)).then(setTx).catch((e) => setMsg(e.message));
-  useEffect(() => { load(); }, [q, category, status, from, to]);
+  useEffect(() => { setLoading(true); load().finally(() => setLoading(false)); }, [q, category, status, from, to]);
   return (<div className="panel">
     <div className="filters">
       <input placeholder="Search merchant or category" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -90,20 +98,21 @@ function Activity() {
       <select value={status} onChange={(e) => setStatus(e.target.value)}><option>All</option><option value="successful">Successful</option><option value="failed">Failed</option><option value="pending">Pending</option></select>
       <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /><input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
     </div>{msg && <p className="err">{msg}</p>}
-    {tx.length === 0 ? <p className="mute">No transactions found.</p> : <table><tbody>{tx.map((t) => (<tr key={t._id}>
+    {loading ? <div className="table-skeleton"><Skeleton /><Skeleton /><Skeleton /></div> : tx.length === 0 ? <div className="empty-state"><span>⌕</span><h3>No transactions found</h3><p className="mute">Try changing the filters or date range.</p></div> : <table><tbody>{tx.map((t) => (<tr key={t._id}>
       <td><button className="link" onClick={() => setDetail(t)}>{t.merchant}</button><div className="mute">{t.category} · {new Date(t.date).toLocaleDateString()}</div></td>
       <td>{money(t.amount)}<div className={'chip ' + (t.status === 'successful' ? 'active' : t.status === 'pending' ? 'frozen' : 'blocked')}>{t.status}</div></td>
-      <td><button className="btn small ghost" disabled={t.disputed} onClick={async () => { await api(`/me/transactions/${t._id}/dispute`, { method: 'POST' }); setMsg('Reported as suspicious.'); load(); }}>{t.disputed ? 'Reported' : 'Report suspicious'}</button></td>
+      <td><button className="btn small ghost" disabled={t.disputed} onClick={async () => { try { await api(`/me/transactions/${t._id}/dispute`, { method: 'POST' }); setMsg('Reported as suspicious.'); toast.success('Transaction reported as suspicious.'); load(); } catch (e) { toast.error(e.message); } }}>{t.disputed ? 'Reported' : 'Report suspicious'}</button></td>
     </tr>))}</tbody></table>}
-    {detail && <div className="modal"><div className="panel"><h3>Transaction details</h3><p>{detail.merchant}</p><p>{money(detail.amount)} · {detail.status}</p><p className="mute">{detail.category} · {new Date(detail.date).toLocaleString()}</p><button className="btn" onClick={() => setDetail(null)}>Close</button></div></div>}
+    {detail && <Modal open title="Transaction details" description={`${detail.merchant} · ${money(detail.amount)} · ${detail.status}`} confirmLabel="Close" cancelLabel="Close" onCancel={() => setDetail(null)} onConfirm={() => setDetail(null)} />}
   </div>);
 }
 
 function Security() {
   const [s, setS] = useState(null); const [sessions, setSessions] = useState([]); const [msg, setMsg] = useState('');
+  const toast = useToast();
   useEffect(() => { api('/me/security').then(setS).catch((e) => setMsg(e.message)); api('/me/sessions').then(setSessions).catch(() => setSessions([])); }, []);
-  if (!s) return <div className="panel">{msg || 'Loading…'}</div>;
-  const set = (k) => api('/me/security', { method: 'PATCH', body: { [k]: !s[k] } }).then(setS).catch((e) => setMsg(e.message));
+  if (!s) return <div className="panel"><Skeleton /><Skeleton /><Skeleton /></div>;
+  const set = (k) => api('/me/security', { method: 'PATCH', body: { [k]: !s[k] } }).then((saved) => { setS(saved); toast.success('Security preference updated.'); }).catch((e) => { setMsg(e.message); toast.error(e.message); });
   return (<div className="panel">
     {msg && <p className="err">{msg}</p>}
     {[['biometric', 'Biometric login (Face ID / fingerprint)'], ['mfa', 'Multi-factor authentication'], ['alerts', 'Security notifications']].map(([k, l]) => (
@@ -120,12 +129,13 @@ function Security() {
 function Profile() {
   const [p, setP] = useState(null); const [msg, setMsg] = useState('');
   const [notifications, setNotifications] = useState([]);
+  const toast = useToast();
   useEffect(() => {
     api('/me/profile').then(setP).catch((e) => setMsg(e.message));
     api('/me/notifications').then(setNotifications).catch(() => setNotifications([]));
   }, []);
-  if (!p) return <div className="panel">{msg || 'Loading…'}</div>;
-  const save = async (e) => { e.preventDefault(); try { const saved = await api('/me/profile', { method: 'PATCH', body: p }); setP(saved); setMsg('Profile saved.'); } catch (e) { setMsg(e.message); } };
+  if (!p) return <div className="panel"><Skeleton /><Skeleton /><Skeleton /></div>;
+  const save = async (e) => { e.preventDefault(); try { const saved = await api('/me/profile', { method: 'PATCH', body: p }); setP(saved); setMsg('Profile saved.'); toast.success('Profile saved.'); } catch (e) { setMsg(e.message); toast.error(e.message); } };
   return (<div>
     <form className="panel" onSubmit={save}><h3>Profile & preferences</h3>
       <label>Name<input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} /></label>
@@ -146,8 +156,11 @@ function Profile() {
 export default function Customer({ user, onLogout }) {
   const tabs = { Home, Cards: CardsTab, Activity, Security, Profile };
   const [tab, setTab] = useState('Home'); const Tab = tabs[tab];
+  const [logoutModal, setLogoutModal] = useState(false); const toast = useToast();
   return (<div className="shell"><header><b>ABC Bank</b><span className="mute">PROTOTYPE · simulated bank</span>
-    <button className="btn small ghost" onClick={() => window.confirm('Log out of ABC Bank?') && onLogout()}>Log out</button></header>
+    <button className="btn small ghost" onClick={() => setLogoutModal(true)}>Log out</button></header>
     <nav>{Object.keys(tabs).map((t) => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}</nav>
-    <Tab user={user} /></div>);
+    <div key={tab} className="tab-panel"><Tab user={user} /></div>
+    {logoutModal && <Modal open title="Log out of ABC Bank?" description="You will need to sign in again to access your account." confirmLabel="Log out" onCancel={() => setLogoutModal(false)} onConfirm={() => { setLogoutModal(false); toast.success('Signed out securely.'); onLogout(); }} />}
+  </div>);
 }
